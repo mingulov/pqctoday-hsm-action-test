@@ -3,6 +3,8 @@
 # reports for parity evidence. Parity is report-only by default: set fail-on-regressions: true
 # to gate on it. The C++ engine needs OpenSSL 3.6 on LD_LIBRARY_PATH; the action's own tooling
 # ignores that on purpose, while the tests see it.
+# Each engine also compares with its own report from main's latest trusted run
+# (`baseline: branch`): the explicit artifact names keep C++ with C++ and Rust with Rust.
 name: pkcs11-check (C++ vs Rust engines)
 
 on:
@@ -13,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # baseline: branch lists main's runs and downloads their reports
 
 jobs:
   cpp:
@@ -51,10 +54,11 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@main
+        uses: mingulov/pkcs11-check-action@v1.1-ci-cd-moments
         with:
           module: ./build/src/lib/libsofthsmv3.so
           artifact-name: pkcs11-check-cpp
+          baseline: branch
 
       - name: Assert report evidence
         env:
@@ -62,11 +66,12 @@ jobs:
           RESULT: ${{ steps.check.outputs.result }}
           TOTAL: ${{ steps.check.outputs.total }}
           VECTORS: ${{ steps.check.outputs.vectors }}
+          REGRESSIONS: ${{ steps.check.outputs.regressions }}
         run: |
           test -f "$REPORT_DIR/results.json" || { echo "results.json missing"; exit 1; }
           test -f "$REPORT_DIR/report.jsonl" || { echo "report.jsonl missing"; exit 1; }
           test "${TOTAL:-0}" -gt 0 || { echo "no tests ran"; exit 1; }
-          echo "result=$RESULT total=$TOTAL vectors=$VECTORS"
+          echo "result=$RESULT total=$TOTAL vectors=$VECTORS regressions-vs-main='$REGRESSIONS'"
 
   rust:
     name: pkcs11-check (Rust engine smoke)
@@ -104,10 +109,11 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@main
+        uses: mingulov/pkcs11-check-action@v1.1-ci-cd-moments
         with:
           module: ./rust/target/release/libsofthsmrustv3.so
           artifact-name: pkcs11-check-rust
+          baseline: branch
 
       - name: Assert report evidence
         env:
@@ -115,11 +121,12 @@ jobs:
           RESULT: ${{ steps.check.outputs.result }}
           TOTAL: ${{ steps.check.outputs.total }}
           VECTORS: ${{ steps.check.outputs.vectors }}
+          REGRESSIONS: ${{ steps.check.outputs.regressions }}
         run: |
           test -f "$REPORT_DIR/results.json" || { echo "results.json missing"; exit 1; }
           test -f "$REPORT_DIR/report.jsonl" || { echo "report.jsonl missing"; exit 1; }
           test "${TOTAL:-0}" -gt 0 || { echo "no tests ran"; exit 1; }
-          echo "result=$RESULT total=$TOTAL vectors=$VECTORS"
+          echo "result=$RESULT total=$TOTAL vectors=$VECTORS regressions-vs-main='$REGRESSIONS'"
 
   parity:
     name: Compare C++ vs Rust results
@@ -135,7 +142,7 @@ jobs:
         with:
           name: pkcs11-check-rust
           path: rust
-      - uses: mingulov/pkcs11-check-action/compare@main
+      - uses: mingulov/pkcs11-check-action/compare@v1.1-ci-cd-moments
         with:
           baseline: cpp
           current: rust
