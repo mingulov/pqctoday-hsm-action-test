@@ -1,19 +1,19 @@
+# Weekly deep dogfood: full collection + all vector corpora on both pqctoday-hsm engines, with a
+# C++ vs Rust parity report. Smoke stays per-push in pkcs11-check.yml. Findings are recorded,
+# not gated (fail-on-findings: false). Vectors are cached by the action itself.
 name: pkcs11-check full (vectors, weekly)
-
-# Weekly deep dogfood: full collection + all vector corpora on both
-# pqctoday-hsm engines, with a C-vs-Rust parity comparison. Smoke stays
-# per-push in pkcs11-check.yml; this workflow never blocks pushes.
-# findings are recorded, not gated (fail-on-findings: false) until a
-# baseline exists - flip to true to enforce it.
 
 on:
   schedule:
     - cron: "0 3 * * 0" # Sundays 03:00 UTC
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  cpp-full:
-    name: pkcs11-check full (C++ engine)
+  cpp:
+    name: pkcs11-check (C++ engine, full)
     runs-on: ubuntu-24.04
     env:
       PKG_CONFIG_PATH: /opt/openssl-3.6/lib64/pkgconfig:/opt/openssl-3.6/lib/pkgconfig
@@ -30,57 +30,53 @@ jobs:
 
       - uses: ./.github/actions/setup-openssl
 
-      - name: CMake configure
-        run: |
-          cmake -B build \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DBUILD_TESTS=ON \
-            -DOPENSSL_ROOT_DIR=/opt/openssl-3.6
-
       - name: Build
-        run: cmake --build build -j$(nproc)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DOPENSSL_ROOT_DIR=/opt/openssl-3.6
+          cmake --build build -j"$(nproc)"
 
       - name: Init token
         run: |
-          mkdir -p /tmp/tokens
-          printf 'directories.tokendir = /tmp/tokens\nobjectstore.backend = file\n' > /tmp/softhsm2.conf
-          SOFTHSM2_CONF=/tmp/softhsm2.conf ./build/src/bin/util/softhsm2-util \
+          mkdir -p "$RUNNER_TEMP/tokens"
+          printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$RUNNER_TEMP/tokens" \
+            > "$RUNNER_TEMP/softhsm2.conf"
+          echo "SOFTHSM2_CONF=$RUNNER_TEMP/softhsm2.conf" >> "$GITHUB_ENV"
+          # --module: the util defaults to the install path, not the just-built library.
+          SOFTHSM2_CONF="$RUNNER_TEMP/softhsm2.conf" ./build/src/bin/util/softhsm2-util \
             --module "$GITHUB_WORKSPACE/build/src/lib/libsofthsmv3.so" \
             --init-token --slot 0 --label ci --so-pin 87654321 --pin 1234
-          echo "SOFTHSM2_CONF=/tmp/softhsm2.conf" >> "$GITHUB_ENV"
 
-      - name: Restore vector cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.local/share/pkcs11-check/data
-          key: pkcs11-vectors-v1
-          restore-keys: pkcs11-vectors-
-
-      - name: Run pkcs11-check (full + vectors)
-        uses: mingulov/pkcs11-check-action@main
+      - name: Run pkcs11-check
+        id: check
+        uses: mingulov/pkcs11-check-action@v1-small-action-smart-tool
         with:
           module: ./build/src/lib/libsofthsmv3.so
+          artifact-name: pkcs11-check-full-cpp
           marker: ""
           fetch-data: all
           fail-on-findings: false
-          artifact-name: pkcs11-check-full-cpp
 
       - name: Assert report evidence
+        env:
+          REPORT_DIR: ${{ steps.check.outputs.report-dir }}
+          RESULT: ${{ steps.check.outputs.result }}
+          TOTAL: ${{ steps.check.outputs.total }}
+          VECTORS: ${{ steps.check.outputs.vectors }}
         run: |
-          test -f pkcs11-check-results/results.json || { echo "results.json missing"; exit 1; }
-          test -f pkcs11-check-results/report.jsonl || { echo "report.jsonl missing"; exit 1; }
-          python3 -c "import json; d=json.load(open('pkcs11-check-results/results.json')); print('tool:', d['tool'], '| summary:', d['summary'])"
+          test -f "$REPORT_DIR/results.json" || { echo "results.json missing"; exit 1; }
+          test -f "$REPORT_DIR/report.jsonl" || { echo "report.jsonl missing"; exit 1; }
+          test "${TOTAL:-0}" -gt 0 || { echo "no tests ran"; exit 1; }
+          echo "result=$RESULT total=$TOTAL vectors=$VECTORS"
 
-  rust-full:
-    name: pkcs11-check full (Rust engine)
+  rust:
+    name: pkcs11-check (Rust engine, full)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -95,81 +91,54 @@ jobs:
       - name: Build Rust engine cdylib
         run: cd rust && cargo build --release --jobs "$(nproc)"
 
-      - name: Install pkcs11-tool
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y opensc
-
       - name: Init token
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y opensc
           MOD="$GITHUB_WORKSPACE/rust/target/release/libsofthsmrustv3.so"
-          test -f "$MOD" || { echo "Rust cdylib not built"; exit 1; }
-          export SOFTHSMRUST_STATE_FILE=/tmp/rust-state.bin
-          export SOFTHSMRUST_SLOTS=1
+          # File-backed token state (a missing file is a fresh empty token), one slot.
+          export SOFTHSMRUST_STATE_FILE="$RUNNER_TEMP/rust-state.bin" SOFTHSMRUST_SLOTS=1
           pkcs11-tool --module "$MOD" --init-token --label ci --so-pin 87654321
           pkcs11-tool --module "$MOD" --init-pin --pin 1234 --so-pin 87654321
           echo "SOFTHSMRUST_STATE_FILE=$SOFTHSMRUST_STATE_FILE" >> "$GITHUB_ENV"
           echo "SOFTHSMRUST_SLOTS=1" >> "$GITHUB_ENV"
 
-      - name: Restore vector cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.local/share/pkcs11-check/data
-          key: pkcs11-vectors-v1
-          restore-keys: pkcs11-vectors-
-
-      - name: Run pkcs11-check (full + vectors)
-        uses: mingulov/pkcs11-check-action@main
+      - name: Run pkcs11-check
+        id: check
+        uses: mingulov/pkcs11-check-action@v1-small-action-smart-tool
         with:
           module: ./rust/target/release/libsofthsmrustv3.so
+          artifact-name: pkcs11-check-full-rust
           marker: ""
           fetch-data: all
           fail-on-findings: false
-          artifact-name: pkcs11-check-full-rust
 
       - name: Assert report evidence
+        env:
+          REPORT_DIR: ${{ steps.check.outputs.report-dir }}
+          RESULT: ${{ steps.check.outputs.result }}
+          TOTAL: ${{ steps.check.outputs.total }}
+          VECTORS: ${{ steps.check.outputs.vectors }}
         run: |
-          test -f pkcs11-check-results/results.json || { echo "results.json missing"; exit 1; }
-          test -f pkcs11-check-results/report.jsonl || { echo "report.jsonl missing"; exit 1; }
-          python3 -c "import json; d=json.load(open('pkcs11-check-results/results.json')); print('tool:', d['tool'], '| summary:', d['summary'])"
+          test -f "$REPORT_DIR/results.json" || { echo "results.json missing"; exit 1; }
+          test -f "$REPORT_DIR/report.jsonl" || { echo "report.jsonl missing"; exit 1; }
+          test "${TOTAL:-0}" -gt 0 || { echo "no tests ran"; exit 1; }
+          echo "result=$RESULT total=$TOTAL vectors=$VECTORS"
 
-  compare-full:
-    name: Compare full C++ vs Rust results
-    runs-on: ubuntu-24.04
-    needs: [cpp-full, rust-full]
+  parity:
+    name: Compare C++ vs Rust results
+    needs: [cpp, rust]
     if: always()
+    runs-on: ubuntu-24.04
     steps:
-      - name: Download C++ report
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkcs11-check-full-cpp
           path: cpp
-
-      - name: Download Rust report
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: pkcs11-check-full-rust
           path: rust
-
-      - uses: actions/setup-python@v7
+      - uses: mingulov/pkcs11-check-action/compare@v1-small-action-smart-tool
         with:
-          python-version: "3.13"
-
-      - name: Compare results
-        run: |
-          python -m pip install --quiet pkcs11-check
-          set +e
-          pkcs11-check compare-results cpp/results.json rust/results.json --no-fail > compare.txt 2>&1
-          CODE=$?
-          tail -n 30 compare.txt
-          ONE_LINE="$(tr '\n' ' ' < compare.txt | head -c 1500)"
-          echo "::notice title=full engine parity (exit $CODE)::$ONE_LINE"
-          echo "compare exit code: $CODE (report-only; see log + artifact)"
-          mkdir -p compare-out && cp compare.txt compare-out/
-
-      - name: Upload comparison
-        uses: actions/upload-artifact@v7
-        with:
-          name: pkcs11-check-full-compare
-          path: compare-out/
-          if-no-files-found: warn
+          baseline: cpp
+          current: rust
