@@ -1,9 +1,8 @@
-name: pkcs11-check (libsofthsmv3.so smoke)
+name: pkcs11-check (C++ vs Rust engines)
 
-# Consumer example for https://github.com/pqctoday-org/pqctoday-hsm (SoftHSMv3):
-# build the native module with the repo's own CI steps, init a token with the
-# just-built softhsm2-util, then run pkcs11-check against the built module.
-# Used to dogfood mingulov/pkcs11-check-action; adapt paths/PINs to your repo.
+# Dogfood for mingulov/pkcs11-check-action against pqctoday-hsm's two
+# engines: the C++ libsofthsmv3.so and the Rust cdylib. Each engine gets a
+# smoke run; the compare job diffs the two reports for parity evidence.
 
 on:
   push:
@@ -12,7 +11,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  pkcs11-check:
+  cpp:
+    name: pkcs11-check (C++ engine smoke)
     runs-on: ubuntu-24.04
     env:
       PKG_CONFIG_PATH: /opt/openssl-3.6/lib64/pkgconfig:/opt/openssl-3.6/lib/pkgconfig
@@ -43,7 +43,7 @@ jobs:
         run: |
           mkdir -p /tmp/tokens
           printf 'directories.tokendir = /tmp/tokens\nobjectstore.backend = file\n' > /tmp/softhsm2.conf
-          # --module is required: the util defaults to the INSTALL path
+          # --module is required: the util defaults to the install path
           # (never installed here), not the just-built library.
           SOFTHSM2_CONF=/tmp/softhsm2.conf ./build/src/bin/util/softhsm2-util \
             --module "$GITHUB_WORKSPACE/build/src/lib/libsofthsmv3.so" \
@@ -54,10 +54,105 @@ jobs:
         uses: mingulov/pkcs11-check-action@main
         with:
           module: ./build/src/lib/libsofthsmv3.so
-          artifact-name: pkcs11-check-softhsmv3
+          artifact-name: pkcs11-check-cpp
 
       - name: Assert report evidence
         run: |
           test -f pkcs11-check-results/results.json || { echo "results.json missing"; exit 1; }
           test -f pkcs11-check-results/report.jsonl || { echo "report.jsonl missing"; exit 1; }
           python3 -c "import json; d=json.load(open('pkcs11-check-results/results.json')); print('tool:', d['tool'], '| summary:', d['summary'])"
+
+  rust:
+    name: pkcs11-check (Rust engine smoke)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: hsm-rust-cdylib-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: hsm-rust-cdylib-
+
+      - name: Build Rust engine cdylib
+        run: cd rust && cargo build --release --jobs "$(nproc)"
+
+      - name: Install pkcs11-tool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y opensc
+
+      - name: Init token
+        run: |
+          MOD="$GITHUB_WORKSPACE/rust/target/release/libsofthsmrustv3.so"
+          test -f "$MOD" || { echo "Rust cdylib not built"; exit 1; }
+          # File-backed token state (missing file = fresh empty token) plus
+          # one explicit slot; inherited by the action's run below.
+          export SOFTHSMRUST_STATE_FILE=/tmp/rust-state.bin
+          export SOFTHSMRUST_SLOTS=1
+          pkcs11-tool --module "$MOD" --init-token --label ci --so-pin 87654321
+          pkcs11-tool --module "$MOD" --init-pin --pin 1234 --so-pin 87654321
+          echo "SOFTHSMRUST_STATE_FILE=$SOFTHSMRUST_STATE_FILE" >> "$GITHUB_ENV"
+          echo "SOFTHSMRUST_SLOTS=1" >> "$GITHUB_ENV"
+
+      - name: Run pkcs11-check
+        uses: mingulov/pkcs11-check-action@main
+        with:
+          module: ./rust/target/release/libsofthsmrustv3.so
+          artifact-name: pkcs11-check-rust
+
+      - name: Assert report evidence
+        run: |
+          test -f pkcs11-check-results/results.json || { echo "results.json missing"; exit 1; }
+          test -f pkcs11-check-results/report.jsonl || { echo "report.jsonl missing"; exit 1; }
+          python3 -c "import json; d=json.load(open('pkcs11-check-results/results.json')); print('tool:', d['tool'], '| summary:', d['summary'])"
+
+  compare:
+    name: Compare C++ vs Rust results
+    runs-on: ubuntu-24.04
+    needs: [cpp, rust]
+    if: always()
+    steps:
+      - name: Download C++ report
+        uses: actions/download-artifact@v7
+        with:
+          name: pkcs11-check-cpp
+          path: cpp
+
+      - name: Download Rust report
+        uses: actions/download-artifact@v7
+        with:
+          name: pkcs11-check-rust
+          path: rust
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Compare results
+        run: |
+          python -m pip install --quiet pkcs11-check
+          set +e
+          pkcs11-check compare-results cpp/results.json rust/results.json --no-fail > compare.txt 2>&1
+          CODE=$?
+          tail -n 30 compare.txt
+          ONE_LINE="$(tr '\n' ' ' < compare.txt | head -c 1500)"
+          echo "::notice title=engine parity (exit $CODE)::$ONE_LINE"
+          echo "compare exit code: $CODE (report-only; see log + artifact)"
+          mkdir -p compare-out && cp compare.txt compare-out/
+
+      - name: Upload comparison
+        uses: actions/upload-artifact@v7
+        with:
+          name: pkcs11-check-compare
+          path: compare-out/
+          if-no-files-found: warn
