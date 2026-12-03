@@ -51,7 +51,7 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@v1-small-action-smart-tool
+        uses: mingulov/pkcs11-check-action@main
         with:
           module: ./build/src/lib/libsofthsmv3.so
           artifact-name: pkcs11-check-cpp
@@ -104,7 +104,7 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@v1-small-action-smart-tool
+        uses: mingulov/pkcs11-check-action@main
         with:
           module: ./rust/target/release/libsofthsmrustv3.so
           artifact-name: pkcs11-check-rust
@@ -135,7 +135,7 @@ jobs:
         with:
           name: pkcs11-check-rust
           path: rust
-      - uses: mingulov/pkcs11-check-action/compare@v1-small-action-smart-tool
+      - uses: mingulov/pkcs11-check-action/compare@main
         with:
           baseline: cpp
           current: rust
