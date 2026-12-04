@@ -54,7 +54,7 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@v1.1-ci-cd-moments
+        uses: mingulov/pkcs11-check-action@main
         with:
           module: ./build/src/lib/libsofthsmv3.so
           artifact-name: pkcs11-check-cpp
@@ -109,7 +109,7 @@ jobs:
 
       - name: Run pkcs11-check
         id: check
-        uses: mingulov/pkcs11-check-action@v1.1-ci-cd-moments
+        uses: mingulov/pkcs11-check-action@main
         with:
           module: ./rust/target/release/libsofthsmrustv3.so
           artifact-name: pkcs11-check-rust
