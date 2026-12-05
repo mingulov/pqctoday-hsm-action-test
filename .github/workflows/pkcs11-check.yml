@@ -142,7 +142,7 @@ jobs:
         with:
           name: pkcs11-check-rust
           path: rust
-      - uses: mingulov/pkcs11-check-action/compare@v1.1-ci-cd-moments
+      - uses: mingulov/pkcs11-check-action/compare@main
         with:
           baseline: cpp
           current: rust
